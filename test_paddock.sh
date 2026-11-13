@@ -13,7 +13,7 @@ CONTAINERFILE="${ROOT_DIR}/profile/Containerfile"
 # XDG_DATA_HOME overrides set; `$${}HOME`/`$${}PWD` appear as raw argv here
 # since the mock doesn't simulate podman's own reparse (see run_label()).
 # shellcheck disable=SC2016
-LABEL='podman run --rm --interactive --tty --runtime krun --network pasta --annotation krun.use_passt=1 --annotation krun.ram_mib=8192 --annotation krun.cpus=4 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=2048m --pids-limit 1024 --hostname paddock-latest --user ai --userns keep-id:uid=1000,gid=1000 --volume $${}HOME/.local/share/paddock/home:/home/ai:z --volume $${}PWD:/home/ai/sandbox:z --workdir /home/ai/sandbox paddock:latest'
+LABEL='podman run --rm --interactive --tty --runtime krun --network pasta --annotation krun.use_passt=1 --annotation krun.ram_mib=16384 --annotation krun.cpus=4 --cap-drop ALL --security-opt no-new-privileges --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=2048m --pids-limit 1024 --hostname paddock-latest --user ai --userns keep-id:uid=1000,gid=1000 --volume $${}HOME/.local/share/paddock/home:/home/ai:z --volume $${}PWD:/home/ai/sandbox:z --workdir /home/ai/sandbox paddock:latest'
 BUILD="podman build -t paddock:latest -f ${CONTAINERFILE} --label run=${LABEL} ${ROOT_DIR}"
 # The mock's default "up to date" answer for `image inspect`: what a real
 # image's `.Config.Labels.run` shows after podman's own --label reparse
@@ -73,7 +73,7 @@ export PATH="${MOCK_BIN}:${PATH}"
 
 # Ensure XDG/PADDOCK variables are unset for deterministic test paths
 unset XDG_DATA_HOME
-unset PADDOCK_RAM_MIB PADDOCK_CPUS PADDOCK_PIDS_LIMIT PADDOCK_TMP_SIZE
+unset PADDOCK_RAM_MIB PADDOCK_CPUS PADDOCK_PIDS_LIMIT PADDOCK_TMP_SIZE PADDOCK_CTR_SIZE PADDOCK_NESTED
 
 # Override HOME to verify home directory creation
 export HOME="${ROOT_DIR}/mock_home"
@@ -487,6 +487,29 @@ assert_fails "entrypoint aborts when a mount fails" \
     env PATH="${ENTRY_STUBS}:${PATH}" MOCK_MOUNT_FAIL=1 bash "${ROOT_DIR}/profile/entrypoint.sh" bash
 assert_no_log "setpriv" "a failed mount never reaches setpriv"
 
+# Test 24b: nested mode mounts podman storage and keeps setuid/setgid ambient
+echo "Test 24b: entrypoint prepares rootless podman when PADDOCK_NESTED=1..."
+for c in chown install chmod touch; do
+    # shellcheck disable=SC2016
+    printf '#!/bin/bash\necho "%s $*" >> "${MOCK_LOG}"\n' "${c}" > "${ENTRY_STUBS}/${c}"
+    chmod +x "${ENTRY_STUBS}/${c}"
+done
+reset_log
+PATH="${ENTRY_STUBS}:${PATH}" PADDOCK_NESTED=1 PADDOCK_CTR_SIZE=3g bash "${ROOT_DIR}/profile/entrypoint.sh" bash
+assert_log "mount -t tmpfs -o size=3g tmpfs /var/lib/paddock/containers" "nested mode mounts the storage tmpfs"
+assert_log "mount -t tmpfs -o mode=755 tmpfs /run" "nested mode mounts a writable /run"
+assert_log "touch /run/.containerenv" "nested mode keeps the container marker"
+assert_log "install -d -m 700 -o 1000 -g 1000 /run/user/1000" "nested mode creates the runtime dir"
+assert_log "chmod 666 /dev/net/tun" "nested mode opens /dev/net/tun"
+assert_last_log "setpriv --reuid=1000 --regid=1000 --init-groups --inh-caps=+setuid,+setgid --ambient-caps=+setuid,+setgid --bounding-set=-all,+setuid,+setgid --nnp ${ROOT_DIR}/profile/entrypoint.sh bash" \
+    "nested mode keeps only setuid/setgid and --nnp"
+reset_log
+PATH="${ENTRY_STUBS}:${PATH}" bash "${ROOT_DIR}/profile/entrypoint.sh" bash
+assert_no_log "tmpfs" "default mode mounts no storage tmpfs"
+assert_fails "entrypoint rejects an invalid PADDOCK_CTR_SIZE" \
+    env PATH="${ENTRY_STUBS}:${PATH}" PADDOCK_NESTED=1 PADDOCK_CTR_SIZE=1g,exec bash "${ROOT_DIR}/profile/entrypoint.sh" bash
+rm -f "${ENTRY_STUBS}/chown" "${ENTRY_STUBS}/install" "${ENTRY_STUBS}/chmod" "${ENTRY_STUBS}/touch"
+
 # Test 25: -P forwards verbatim to --publish, repeatable, after the workdir and before the image
 echo "Test 25: run -P forwards to podman --publish..."
 reset_log
@@ -518,6 +541,22 @@ reset_log
 (cd "${MOCK_WORKSPACE}" && MOCK_IMAGES="${IMAGES}" "${ROOT_DIR}/paddock.sh" run)
 assert_last_log "podman container runlabel run paddock:latest" "bare run still uses runlabel"
 assert_no_log "--publish" "bare run has no --publish"
+
+# Test 27b: -n enables nesting per invocation without touching the label
+echo "Test 27b: run -n passes the nesting env..."
+reset_log
+(cd "${MOCK_WORKSPACE}" && MOCK_IMAGES="${IMAGES}" "${ROOT_DIR}/paddock.sh" run -n)
+assert_argv "<--env><PADDOCK_NESTED=1><--env><PADDOCK_CTR_SIZE=8g><paddock:latest>" \
+    "-n takes the direct path with the default storage size"
+reset_log
+(cd "${MOCK_WORKSPACE}" && MOCK_IMAGES="${IMAGES}" PADDOCK_CTR_SIZE=12g "${ROOT_DIR}/paddock.sh" run -n -p echo hi)
+assert_argv "<--env><PADDOCK_NESTED=1><--env><PADDOCK_CTR_SIZE=12g><--publish><127.0.0.1:4096:4096><paddock:latest><echo><hi>" \
+    "-n combines with -p and honors PADDOCK_CTR_SIZE"
+assert_fails "invalid PADDOCK_CTR_SIZE is rejected" \
+    env MOCK_IMAGES="${IMAGES}" PADDOCK_CTR_SIZE=lots bash -c "cd '${MOCK_WORKSPACE}' && '${ROOT_DIR}/paddock.sh' run -n"
+reset_log
+MOCK_IMAGES="" "${ROOT_DIR}/paddock.sh" build
+assert_no_log "PADDOCK_NESTED" "build label has no nesting env"
 
 # Test 28: build forwards extra args to podman build, before the context dir
 echo "Test 28: build forwards extra args to podman build..."

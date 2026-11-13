@@ -63,6 +63,10 @@ enforces the gate.
   `restore_containerfile` `trap ... EXIT` restores it on every exit path, including a failing
   assertion under `set -e`; without it, a failure mid-test would leave the working tree without
   a Containerfile.
+- Test 24b runs the entrypoint with `PADDOCK_NESTED=1` against the same stubs as Test 24 (plus
+  `chown`/`install`/`chmod`) and asserts the tmpfs mount, the runtime dir, and the exact `setpriv`
+  capability flags; it also asserts the default path mounts no storage tmpfs. Test 27b covers
+  `run -n` argv, `PADDOCK_CTR_SIZE` validation, and that `build` bakes no nesting env.
 - Tests 14-23 exercise `-w`, symlink safety, and command execution via direct `podman run`.
   Because Tests 7-10 overwrite the mock's `BAKED_LABEL` with scratch build labels, `BAKED_LABEL`
   is re-initialized before Test 14 so subsequent `run` tests don't see a spurious label mismatch.
@@ -76,7 +80,7 @@ enforces the gate.
 flag, not the Containerfile. `build()` passes it to `podman build --label run=...` at build time,
 so it still ends up baked into the image. When launched without arguments, `paddock.sh run` delegates
 to `podman container runlabel run paddock:latest`. When launched with `-w` or a custom command,
-`paddock.sh run` parses options with `getopts` (supporting `-w <folder>`, `-p`, `-P <publish>`, `-h`,
+`paddock.sh run` parses options with `getopts` (supporting `-w <folder>`, `-n`, `-p`, `-P <publish>`, `-h`,
 and `--` before commands starting with a hyphen), validates that `-w` stays within the workspace
 using `cd -P` and physical prefix matching, and executes `podman run` directly using the same
 `sandbox_flags()`, ensuring arguments and folder paths are passed cleanly as argv without being
@@ -180,6 +184,52 @@ opencode 2's shared service takes hostname/port/cors/password/env from
 takes `--hostname`/`--port`. The distro build has no web UI and disables runtime npm installs
 (plugins need `OPENCODE_ALLOW_NPM_INSTALL=1` in the service env).
 
+## Nested podman (`run -n`)
+
+`run -n` appends `--env PADDOCK_NESTED=1 --env PADDOCK_CTR_SIZE=<size>` to the direct `podman run`
+path, so like `-p`/`-P` it forces that path, is combinable with them, and leaves `run_label()` and
+its staleness check unchanged; bare `run` and `runlabel` never enable nesting. `PADDOCK_CTR_SIZE`
+is a host env var (default `8g`) validated like `PADDOCK_TMP_SIZE` (integer, optional `k`/`m`/`g`).
+It is not baked into the label. Tests 24b and 27b.
+
+The root-only branch of `profile/entrypoint.sh` acts on `PADDOCK_NESTED=1` only: it mounts a tmpfs
+(`size=PADDOCK_CTR_SIZE`) at `/var/lib/paddock/containers` owned by `ai`, creates
+`/run/user/<uid>` (mode 700) on a fresh tmpfs over `/run` (the podman-provided `/run` is virtiofs,
+where even guest root cannot create directories; the entrypoint recreates the empty
+`/run/.containerenv` marker) and exports `XDG_RUNTIME_DIR`, makes
+`/dev/net/tun` mode 666, and calls `setpriv` with
+`--inh-caps=+setuid,+setgid --ambient-caps=+setuid,+setgid
+--bounding-set=-all,+setuid,+setgid --nnp` instead of `-all` for both. The default path is
+unchanged. The stock `newuidmap`/`newgidmap` carry no setuid bit, so the ambient capabilities are
+what lets multi-uid user namespaces work under `--nnp`. The cost: every `ai` process holds
+`CAP_SETUID` and `CAP_SETGID` and nothing else, a weaker posture, hence opt-in.
+
+- **Storage is tmpfs.** The home and `/tmp` are virtiofs, and overlayfs cannot use virtiofs as
+  upperdir (measured). The `vfs` driver on the home was rejected: slow, multi-uid `chown` fails,
+  concurrent sandboxes share one home while storage locks are not coherent across VMs, and it
+  clutters the home git repo. The tmpfs counts against guest RAM and holds ephemeral images that
+  are pulled again every run, so size `PADDOCK_CTR_SIZE` together with `PADDOCK_RAM_MIB`.
+- **Image side.** Containerfile layer 4 installs `crun`, `podman` and `python3-podman-compose`,
+  creates `/var/lib/paddock/containers`, and copies `profile/containers.conf` and
+  `profile/storage.conf` to `/etc/containers/{containers,storage}.conf.d/paddock.conf`:
+  cgroups disabled, netavark `firewall_driver = "none"`, `crun`, and native overlay on
+  `rootless_storage_path` (a `[storage]` key, not `[storage.options]`).
+  These files are inert without `-n`. Podman caches an "overlay unsupported" probe in the runroot
+  (`/run/user/<uid>/containers`); it is fresh on every launch because `/run` is a new tmpfs, so
+  `fuse-overlayfs` (a podman dependency, but `/dev/fuse` is unreadable to `ai`) is not picked.
+- **Limits.** The guest kernel is monolithic with no netfilter, so netavark's nftables driver
+  fails ("nft ... Operation not supported") and `firewall_driver = "none"` is required
+  (`NETAVARK_FW` in the environment is not honored by podman here; the containers.conf key is).
+  Bridge networks, aardvark DNS, outbound traffic and `--publish` then work, with no
+  inter-network isolation. cgroups are disabled, so `--memory`/`--cpus` are ignored. Nothing
+  needing netfilter or kernel modules works (kind, minikube, docker-in-docker). No `docker`
+  binary or socket service is provided.
+- **Verified by hand in a `run -n` guest** (not by the suite, which only asserts argv, entrypoint
+  commands and `setpriv` flags through stubs): alpine and postgres (uid 70) run on native overlay,
+  and a two-service compose project resolves services by name over the default bridge network.
+- **The packaged install must ship `profile/containers.conf` and `profile/storage.conf`** next to
+  `profile/Containerfile` (`paddock.spec`), as the image build copies them.
+
 ## The Containerfile is personally overridable
 
 The image can be overridden without touching the shipped tree: `containerfile()` checks
@@ -274,7 +324,9 @@ the repo config (idempotent), so a half-created or hand-made repo is repaired. A
   (`/etc/profile`, `~/.bash_profile`) are always sourced before executing either interactive
   `bash` or an overridden command. The interactive default is therefore a non-login shell under
   that login shell: only exported variables survive from login files, so functions, aliases and
-  `shopt` settings belong in `~/.bashrc`, and `logout` does not work (use `exit`).
+  `shopt` settings belong in `~/.bashrc`, and `logout` does not work (use `exit`). The `setpriv`
+  call drops all inheritable and bounding capabilities; `PADDOCK_NESTED=1` swaps that for
+  `setuid`/`setgid` (see "Nested podman").
 - **Guest mount hardening**: krun mounts `--tmpfs /tmp` as a plain virtiofs share and ignores
   its options, so the same root-only branch of the entrypoint bind-remounts `/tmp`
   `noexec,nosuid,nodev` before dropping privileges. A failed remount aborts the launch
@@ -304,6 +356,8 @@ lists alphabetized (ASCII order: `ShellCheck` sorts before lowercase names). It 
 Containerfile by design: do not add a DSL, config parser, or generator layer, and do not reintroduce
 per-profile layering. The one deliberate exception is the run label: see "The run label lives in
 paddock.sh" for why it is assembled in `paddock.sh` instead of a static `LABEL run` here.
+`profile/containers.conf` and `profile/storage.conf` are plain drop-ins for the nested podman
+setup; see "Nested podman".
 
 **`paddock.sh`:** portable Bash, `set -e`, and user-facing output through the existing `info()` /
 `error()` helpers (`error()` exits 1) rather than bare `echo`. Declare-and-assign separately when

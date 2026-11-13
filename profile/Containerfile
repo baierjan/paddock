@@ -61,19 +61,31 @@ RUN zypper --non-interactive refresh && \
     && zypper clean --all \
     && rm -rf /var/cache/zypp/* /tmp/* /var/tmp/*
 
-# 4. Create non-root user `ai` with a pristine home directory
+# 4. Rootless podman for `paddock.sh run -n`; see profile/entrypoint.sh for the guest-side setup.
+RUN zypper --non-interactive refresh && \
+    zypper --non-interactive install --no-recommends \
+        crun \
+        podman \
+        python3-podman-compose \
+    && zypper clean --all \
+    && rm -rf /var/cache/zypp/* /tmp/* /var/tmp/* \
+    && mkdir -p /var/lib/paddock/containers
+COPY --chmod=644 profile/containers.conf /etc/containers/containers.conf.d/paddock.conf
+COPY --chmod=644 profile/storage.conf /etc/containers/storage.conf.d/paddock.conf
+
+# 5. Create non-root user `ai` with a pristine home directory
 RUN groupadd --gid 1000 ai && \
     useradd --uid 1000 --gid 1000 --home-dir /home/ai --shell /bin/bash --no-create-home ai && \
     mkdir -p /home/ai && \
     chown ai:ai /home/ai
 
-# 5. Global configurations
+# 6. Global configurations
 # aaa_base runs tty unconditionally; under krun it fails on /dev/console and prints an error per shell start.
 RUN echo 'eval "$(starship init bash)"' >> /etc/bash.bashrc && \
     sed -i 's|GPG_TTY="`tty`"|GPG_TTY="`tty 2>/dev/null`"|' /etc/bash.bashrc && \
     grep -qF 'tty 2>/dev/null' /etc/bash.bashrc
 
-# 6. Copy and setup entrypoint script for secure guest VM privilege dropping
+# 7. Copy and setup entrypoint script for secure guest VM privilege dropping
 COPY --chmod=755 profile/entrypoint.sh /usr/local/bin/entrypoint.sh
 
 USER ai

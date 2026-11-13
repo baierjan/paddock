@@ -1,4 +1,12 @@
 -------------------------------------------------------------------
+Fri Nov 13 14:30:00 UTC 2026 - Jan Baier <jbaier@suse.cz>
+
+- Add 'paddock run -n' to run rootless podman inside the sandbox.
+- Raise the default guest RAM from 8192 to 16384 MiB; existing images
+  are rebuilt on the next 'paddock run'. Set PADDOCK_RAM_MIB to keep
+  the old value.
+
+-------------------------------------------------------------------
 Tue Oct 13 15:55:00 UTC 2026 - Jan Baier <jbaier@suse.cz>
 
 - Add 'paddock init [URL]' and 'paddock git' to version the sandbox

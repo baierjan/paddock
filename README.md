@@ -53,6 +53,8 @@ Unlike complex multi-bind sandboxes, Paddock uses a single plain **Containerfile
 paddock/
 ├── profile/
 │   ├── entrypoint.sh       # Secure guest VM privilege-dropping entrypoint
+│   ├── containers.conf     # Rootless podman engine settings for 'run -n'
+│   ├── storage.conf        # Rootless podman storage settings for 'run -n'
 │   └── Containerfile       # Builds 'paddock:latest'
 ├── packaging/              # OBS/RPM packaging (spec, changes)
 ├── docs/                   # Setup guide and branding assets
@@ -113,6 +115,12 @@ To reach a server inside the sandbox from the host, publish a port. `-p` publish
 ./paddock.sh run -P 127.0.0.1:18080:8080 python3 -m http.server 8080 --bind 0.0.0.0
 ```
 Servers must bind `0.0.0.0` (IPv4) or `::` (IPv4 and IPv6) inside the sandbox, not `127.0.0.1`. `-p` always binds the host side to IPv4 loopback; with `-P`, a spec without a host address (e.g. `8080`) listens on all host interfaces, so give `127.0.0.1:` explicitly. The opencode server is password-protected; the distro build has no browser UI, so connect with `opencode --server`. Publishing is per launch and never part of the baked `run` label. See [docs/setup.md](docs/setup.md) to make opencode's shared service listen on `::` and port 4096 by default.
+
+To run rootless `podman` (and `podman-compose`) inside the sandbox, launch with `-n`. It combines with `-p`, `-P` and `-w`:
+```bash
+./paddock.sh run -n
+```
+Nested mode is opt-in because it keeps `CAP_SETUID` and `CAP_SETGID` in the sandbox, so any process can become guest root (still confined by the VM), a weaker posture than the default. Inner container storage is an in-memory filesystem that counts against the guest's RAM, so size `PADDOCK_CTR_SIZE` together with `PADDOCK_RAM_MIB`. See [docs/setup.md](docs/setup.md) for details and limitations.
 
 Commands are always routed through a login shell, ensuring `/etc/profile` and login profile scripts are sourced so environment variables are initialized.
 

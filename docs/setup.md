@@ -123,6 +123,36 @@ To skip the shared service, run a foreground server instead. It takes its own fl
 The distro `opencode` package is built without the browser UI, so `http://127.0.0.1:4096/`
 answers 404. Connect with `opencode --server`, or use the OpenCode desktop app.
 
+## Running podman inside the sandbox
+
+`./paddock.sh run -n` enables rootless `podman` and `podman-compose` in the sandbox. It is opt-in
+per launch, combines with `-p`, `-P` and `-w`, and is never part of the baked run label, so a bare
+`./paddock.sh run` or `podman container runlabel run paddock:latest` never enables it.
+
+```bash
+./paddock.sh run -n
+podman run --rm registry.opensuse.org/opensuse/tumbleweed echo hi
+podman-compose up
+```
+
+- **Weaker posture.** The `ai` user keeps `CAP_SETUID` and `CAP_SETGID` (and nothing else) so the
+  stock `newuidmap`/`newgidmap` can set up multi-uid user namespaces; `no-new-privs` stays on.
+  This lets any process of `ai` become uid 0 inside the guest (still without other
+  capabilities, and still confined by the VM). Without `-n`, all capabilities are dropped.
+- **Storage is RAM.** Overlay cannot use the virtiofs home as its upper layer, so inner container
+  storage is a tmpfs inside the guest, capped by `PADDOCK_CTR_SIZE` (an integer with an optional
+  `k`/`m`/`g` suffix, read from the host environment at each `run -n`). It counts against the
+  guest's RAM, so raise `PADDOCK_RAM_MIB` along with it:
+  `PADDOCK_RAM_MIB=32768 PADDOCK_CTR_SIZE=16g ./paddock.sh run -n`. Images and containers are
+  ephemeral: they vanish with the sandbox and are pulled again on the next run.
+- **Networking.** The guest kernel has no netfilter, so netavark runs without a firewall driver.
+  Bridge networks, DNS by service name, outbound traffic and `--publish` work (published ports are
+  reachable from inside the sandbox; use `-p`/`-P` to expose them to the host). Without firewall
+  rules there is no isolation between networks and no network policy.
+- **Resource flags.** cgroups are disabled, so `--memory` and `--cpus` have no effect.
+- **Out of scope.** Anything that needs netfilter or kernel modules, such as kind, minikube or
+  docker-in-docker. There is no `docker` binary and no socket service; none is needed.
+
 ## Plugins
 
 The distro package disables runtime npm installs, so plugins listed under `plugins` in

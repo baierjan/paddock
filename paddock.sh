@@ -33,7 +33,7 @@ resolved_containerfile() {
 # re-invoke per use since run_label() leaves placeholder mount paths behind.
 # Args from $4 on (publish flags) are per-invocation, so run_label() passes none.
 sandbox_flags() {
-    local ram="${PADDOCK_RAM_MIB:-8192}"
+    local ram="${PADDOCK_RAM_MIB:-16384}"
     local cpus="${PADDOCK_CPUS:-4}"
     local pids="${PADDOCK_PIDS_LIMIT:-1024}"
     local tmp_size="${PADDOCK_TMP_SIZE:-2048m}"
@@ -181,19 +181,26 @@ init() {
 
 run() {
     local folder=""
-    local publish=()
+    local extra=() nested=""
     local OPTIND=1 opt OPTARG
-    while getopts ":hpP:w:" opt; do
+    while getopts ":hnpP:w:" opt; do
         case "${opt}" in
             h)
                 usage
                 exit 0
                 ;;
+            n)
+                [ -z "${nested}" ] || continue
+                nested=1
+                local ctr_size="${PADDOCK_CTR_SIZE:-8g}"
+                [[ "${ctr_size}" =~ ^[0-9]+[kKmMgG]?$ ]] || error "PADDOCK_CTR_SIZE must be an integer optionally suffixed with k/m/g: '${ctr_size}'"
+                extra+=(--env PADDOCK_NESTED=1 --env "PADDOCK_CTR_SIZE=${ctr_size}")
+                ;;
             p)
-                publish+=(--publish 127.0.0.1:4096:4096)
+                extra+=(--publish 127.0.0.1:4096:4096)
                 ;;
             P)
-                publish+=(--publish "${OPTARG}")
+                extra+=(--publish "${OPTARG}")
                 ;;
             w)
                 folder="${OPTARG}"
@@ -242,17 +249,17 @@ run() {
     info "Home directory: ${home_host} -> /home/ai"
     info "Workspace: ${cwd} -> /home/ai/sandbox"
 
-    if [ -z "${folder}" ] && [ $# -eq 0 ] && [ ${#publish[@]} -eq 0 ]; then
+    if [ -z "${folder}" ] && [ $# -eq 0 ] && [ ${#extra[@]} -eq 0 ]; then
         podman container runlabel run "${IMAGE}"
     else
-        sandbox_flags "${home_host}" "${cwd}" "/home/ai/sandbox${folder:+/${folder}}" "${publish[@]}"
+        sandbox_flags "${home_host}" "${cwd}" "/home/ai/sandbox${folder:+/${folder}}" "${extra[@]}"
         "${SANDBOX_FLAGS[@]}" "$@"
     fi
 }
 
 # Main routing
 usage() {
-    echo "Usage: $0 {build [podman build args...]|run [-p] [-P publish]... [-w folder] [--] [command...]|init [URL]|git [git args...]}"
+    echo "Usage: $0 {build [podman build args...]|run [-n] [-p] [-P publish]... [-w folder] [--] [command...]|init [URL]|git [git args...]}"
     echo "Examples:"
     echo "  $0 build                        # Build (or rebuild) the image"
     echo "  $0 build --no-cache             # Rebuild from scratch; extra args go to 'podman build'"
@@ -260,6 +267,7 @@ usage() {
     echo "  $0 run -w myproject             # Launch inside a workspace subdirectory"
     echo "  $0 run opencode -c              # Run a command directly instead of an interactive shell"
     echo "  $0 run -w myproject opencode -c # Run a command inside a workspace subdirectory"
+    echo "  $0 run -n                       # Enable rootless podman inside the sandbox"
     echo "  $0 run -p                       # Publish 127.0.0.1:4096 to the sandbox shell"
     echo "  $0 run -P 127.0.0.1:18080:8080 python3 -m http.server 8080 --bind 0.0.0.0"
     echo "  $0 run -- ls -l                 # Pass commands starting with a hyphen"
@@ -273,7 +281,9 @@ usage() {
     echo "the shipped profile/Containerfile."
     echo
     echo "Resource limits are set at build time via PADDOCK_RAM_MIB, PADDOCK_CPUS,"
-    echo "PADDOCK_PIDS_LIMIT and PADDOCK_TMP_SIZE (defaults: 8192, 4, 1024, 2048m)."
+    echo "PADDOCK_PIDS_LIMIT and PADDOCK_TMP_SIZE (defaults: 16384, 4, 1024, 2048m)."
+    echo "PADDOCK_CTR_SIZE (default: 8g) caps the in-guest storage for 'run -n'; it is"
+    echo "tmpfs, so it counts against PADDOCK_RAM_MIB."
     echo "XDG_DATA_HOME, if set, is baked in as the sandbox home's location instead"
     echo "of the portable default \$HOME/.local/share/paddock."
 }

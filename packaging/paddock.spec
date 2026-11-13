@@ -54,6 +54,8 @@ install -Dm 0755 paddock.sh %{buildroot}%{_datadir}/%{name}/paddock.sh
 install -Dm 0755 sops-filter.sh %{buildroot}%{_datadir}/%{name}/sops-filter.sh
 install -Dm 0644 profile/Containerfile %{buildroot}%{_datadir}/%{name}/profile/Containerfile
 install -Dm 0755 profile/entrypoint.sh %{buildroot}%{_datadir}/%{name}/profile/entrypoint.sh
+install -Dm 0644 profile/containers.conf %{buildroot}%{_datadir}/%{name}/profile/containers.conf
+install -Dm 0644 profile/storage.conf %{buildroot}%{_datadir}/%{name}/profile/storage.conf
 
 cat > %{name}-wrapper <<'EOF'
 #!/bin/sh
