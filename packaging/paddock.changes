@@ -1,4 +1,12 @@
 -------------------------------------------------------------------
+Fri Dec 25 11:41:49 UTC 2026 - Jan Baier <jbaier@suse.cz>
+
+- Fix the build with ShellCheck 0.12, which reports SC2337 for piping
+  into 'grep -q' under 'set -o pipefail': the 'sops-filter.sh check'
+  hook and the init-clone test now read the command's output through
+  a process substitution instead.
+
+-------------------------------------------------------------------
 Fri Nov 13 14:30:00 UTC 2026 - Jan Baier <jbaier@suse.cz>
 
 - Add 'paddock run -n' to run rootless podman inside the sandbox.

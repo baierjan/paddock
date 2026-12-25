@@ -782,7 +782,7 @@ EOF
     mkdir -p "${CLONE_HOME}"
     echo local > "${CLONE_HOME}/.bashrc"
     clone_paddock init "${HOME_GIT}" > /dev/null
-    ! clone_paddock git status --short | grep -q '^D' \
+    ! grep -q '^D' < <(clone_paddock git status --short) \
         || fail "a fresh clone stages every file as deleted, so the first commit would delete them"
     rm -rf "${CLONE_HOME}"
     clone_paddock init > /dev/null

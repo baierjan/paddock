@@ -46,7 +46,7 @@ case "${op}" in
         # Attributes come from HEAD, so a secret committed together with its new rule skips the filter.
         git diff --cached --no-renames --name-only -z --diff-filter=AM | sops_paths --cached \
             | while IFS= read -r -d '' path; do
-                if ! git cat-file blob ":${path}" | grep -q "${encrypted}"; then
+                if ! grep -q "${encrypted}" < <(git cat-file blob ":${path}"); then
                     echo "${path} is staged unencrypted. Make sure .sops.yaml and .gitattributes are committed, then 'git add ${path}' again." >&2
                     exit 1
                 fi
